@@ -99,16 +99,38 @@ class Pmf(object):
         return d
 
     def normalize(self, **argv):
-        """Normalize overall PMF."""
-        verbose = argv.get('verbose', False)
-        log_probs = np.array(self.points['log_prob'])
-        log_norm_const = np.logaddexp.reduce(log_probs)
-        #print(norm_const,type(norm_const))
-        if np.isneginf(log_norm_const):
-            if verbose:
-                print("Normalization constant is zero! Skipping normalization.")
-        else:
-            self.points['log_prob'] = log_probs - log_norm_const
+        """
+        Normalize overall PMF (probability masses) in log space.
+
+        Raises
+        ------
+        ValueError
+            If the distribution is empty, contains NaN or positive
+            infinity, or has zero total probability mass.
+        """
+        log_probs = self.points['log_prob'].to_numpy(dtype=np.float64)
+
+        # Validate input
+        if log_probs.size == 0:
+            raise ValueError("Cannot normalize an empty PMF.")
+
+        if np.isnan(log_probs).any() or np.isposinf(log_probs).any():
+            #positive inf would produce NaN in shifted = log_probs - max_log
+            raise ValueError("Invalid log-probabilities detected.")
+
+        # Shift to preserve numerical precision
+        max_log = np.max(log_probs)
+
+        if np.isneginf(max_log):
+            raise ValueError("Cannot normalize a PMF with zero total mass.")
+
+        # Normalize in log space
+        with np.errstate(over='raise', under='ignore'):
+            shifted = log_probs - max_log
+            log_norm_const = np.logaddexp.reduce(shifted)
+            normalized = shifted - log_norm_const
+
+        self.points['log_prob'] = normalized
 
     def uniformize(self):
         """
