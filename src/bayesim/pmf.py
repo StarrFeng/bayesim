@@ -19,6 +19,28 @@ class Pmf(object):
     Stores probabilities in a DataFrame which associates regions of parameter space with probability values.
     """
 
+    @staticmethod
+    def _normalize_log_probs(log_probs):
+        """Return normalized log probabilities without modifying the input."""
+        log_probs = np.asarray(log_probs, dtype=np.float64)
+
+        if log_probs.size == 0:
+            raise ValueError("Cannot normalize an empty PMF.")
+
+        if np.isnan(log_probs).any() or np.isposinf(log_probs).any():
+            raise ValueError("Invalid log-probabilities detected.")
+
+        max_log = np.max(log_probs)
+
+        if np.isneginf(max_log):
+            raise ValueError("Cannot normalize a PMF with zero total mass.")
+
+        with np.errstate(over='raise', under='ignore'):
+            shifted = log_probs - max_log
+            log_norm_const = np.logaddexp.reduce(shifted)
+
+            return shifted - log_norm_const
+
     def make_points_list(self, params, total_prob=1.0):
         """
         Helper function for Pmf.__init__ as well as Pmf.subdivide.
@@ -108,29 +130,9 @@ class Pmf(object):
             If the distribution is empty, contains NaN or positive
             infinity, or has zero total probability mass.
         """
-        log_probs = self.points['log_prob'].to_numpy(dtype=np.float64)
-
-        # Validate input
-        if log_probs.size == 0:
-            raise ValueError("Cannot normalize an empty PMF.")
-
-        if np.isnan(log_probs).any() or np.isposinf(log_probs).any():
-            #positive inf would produce NaN in shifted = log_probs - max_log
-            raise ValueError("Invalid log-probabilities detected.")
-
-        # Shift to preserve numerical precision
-        max_log = np.max(log_probs)
-
-        if np.isneginf(max_log):
-            raise ValueError("Cannot normalize a PMF with zero total mass.")
-
-        # Normalize in log space
-        with np.errstate(over='raise', under='ignore'):
-            shifted = log_probs - max_log
-            log_norm_const = np.logaddexp.reduce(shifted)
-            normalized = shifted - log_norm_const
-
-        self.points['log_prob'] = normalized
+        self.points['log_prob'] = self._normalize_log_probs(
+            self.points['log_prob']
+        )
 
     def uniformize(self):
         """
@@ -346,32 +348,72 @@ class Pmf(object):
         Args:
             other_pmf (:class:`.Pmf`): PMF to multiply by
         """
-
-        verbose = argv.get('verbose', False)
         
-        # check for silliness
-        assert isinstance(other_pmf, Pmf), "You didn't feed in a Pmf object!"
-        assert len(self.points) == len(other_pmf.points), "Pmf's are over different numbers of points. Can't exactly do a pointwise multiplication on that, can I?"
-        # should add a check that all points match
+        if not isinstance(other_pmf, Pmf):
+            raise TypeError("Expected a Pmf object.")
 
-        # copy and sort/index DataFrames to match so that we're multiplying
-        # the right probabilities together
-        these_probs = deepcopy(self.points)
-        other_probs = deepcopy(other_pmf.points)
+        prior = self.points
+        likelihood = other_pmf.points
+        params = self.param_names()
 
-        these_probs = these_probs.sort_values(by=self.param_names())
-        other_probs = other_probs.sort_values(by=self.param_names())
+        if set(params) != set(other_pmf.param_names()):
+            raise ValueError("PMFs have different parameters.")
 
-        # actually multiply
-        new_log_probs = these_probs['log_prob'] + other_probs['log_prob']
+        if prior.empty or len(prior) != len(likelihood):
+            raise ValueError("Incompatible PMF sizes.")
 
-        # check if there's any probability there...
-        if np.isneginf(np.sum(new_log_probs)):
-            if verbose:
-                print("Warning: Log-probabilities are too small! Multiplication resulted in underflow.")
-        else:
-            self.points['log_prob'] = new_log_probs
-            self.normalize(verbose=verbose)  # Normalize in log space
+        # Identify hypotheses by coordinates and cell boundaries.
+        keys = [
+            col
+            for p in params
+            for col in (p, p + '_min', p + '_max')
+        ]
+
+        for df in (prior, likelihood):
+            if not set(keys).issubset(df.columns):
+                raise ValueError("Missing parameter coordinates or bounds.")
+
+            if not np.isfinite(df[keys].to_numpy()).all():
+                raise ValueError("Invalid parameter coordinates or bounds.")
+
+            if df.duplicated(subset=params).any():
+                raise ValueError("Duplicate hypotheses detected.")
+
+        # Align likelihood rows to the original prior order.
+        prior_keys = pd.MultiIndex.from_frame(prior[keys])
+        likelihood_keys = pd.MultiIndex.from_frame(likelihood[keys])
+
+        indexer = likelihood_keys.get_indexer(prior_keys)
+
+        if (indexer < 0).any():
+            raise ValueError("PMFs have incompatible parameter grids.")
+
+        log_prior = prior['log_prob'].to_numpy(dtype=np.float64)
+        log_lkl = likelihood['log_prob'].to_numpy(dtype=np.float64)[indexer]
+
+        # Validate both operands before calculating the product.
+        for values in (log_prior, log_lkl):
+            if np.isnan(values).any() or np.isposinf(values).any():
+                raise ValueError("Invalid log-probabilities detected.")
+
+        # Identify common support.
+        support = np.isfinite(log_prior) & np.isfinite(log_lkl)
+
+        if not support.any():
+            raise ValueError("PMFs have disjoint support.")
+
+        # Shift before addition to reduce precision loss.
+        candidate = np.full(len(prior), -np.inf)
+
+        with np.errstate(over='raise', invalid='raise'):
+            a = log_prior[support]
+            b = log_lkl[support]
+
+            candidate[support] = (a - a.max()) + (b - b.max())
+
+        # Update state only after successful normalization.
+        normalized = self._normalize_log_probs(candidate)
+        self.points['log_prob'] = normalized
 
     def likelihood(self, **argv):
         """
