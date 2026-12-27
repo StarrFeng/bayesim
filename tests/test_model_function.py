@@ -22,7 +22,14 @@ def freefall_model(ecs: dict, params: dict) -> float:
     y0 = params['y0']
     return y0 + v0*t - 0.5*g*t**2
 
-def test_attach_and_run(tmp_path, kinematics_obs_h5):
+def test_attach_and_run(tmp_path, kinematics_obs_h5, monkeypatch):
+    # Run inference inside an isolated temporary directory.
+    #
+    # Model.run() may create PMFs/ and obs_lists/ using relative
+    # paths. Redirect these outputs away from the repository so
+    # repeated test executions do not modify tracked files.
+    monkeypatch.chdir(tmp_path)
+
     pl = make_kinematics_pl()
     m = Model(params=pl, output_var='y')
 
@@ -30,19 +37,23 @@ def test_attach_and_run(tmp_path, kinematics_obs_h5):
         obs_data_path=kinematics_obs_h5,
         ec_x_var='time',
         fixed_unc=0.3,
-        keep_all=True
+        keep_all=True,
     )
 
     m.attach_model(
-    mode='function',
-    model_data_func=freefall_model,
-    calc_model_unc=True
+        mode='function',
+        model_data_func=freefall_model,
+        calc_model_unc=True,
     )
 
     m.run()
+
     top = m.top_probs(1)
     assert 'v0' in top.columns
     assert 'log_prob' in top.columns
+
     out_png = tmp_path / "out.png"
     m.visualize_probs(fpath=str(out_png))
-    assert out_png.exists() and out_png.stat().st_size > 0
+
+    assert out_png.is_file()
+    assert out_png.stat().st_size > 0

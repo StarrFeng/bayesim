@@ -16,7 +16,10 @@ def make_simple_pl():
     pl.add_output(name='Current')
     return pl
 
-def test_attach_and_run(tmp_path, dummy_model_h5, dummy_obs_h5):
+def test_attach_and_run(
+    tmp_path, dummy_model_h5, dummy_obs_h5, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
     pl = make_simple_pl()
     m = Model(params=pl)
     m.attach_observations(

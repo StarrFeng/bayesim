@@ -3,6 +3,21 @@ import pandas as pd
 import pytest
 import itertools
 
+"""
+Shared configuration for the Bayesim test suite.
+"""
+
+import matplotlib
+
+# Use a non-interactive backend during testing.
+#
+# Visualization tests only need to render figures and save them
+# to disk. Initializing a graphical window introduces unnecessary
+# dependencies on Tkinter, Tcl/Tk, and the display environment.
+#
+# Configure the backend before importing matplotlib.pyplot.
+matplotlib.use('Agg')
+
 @pytest.fixture
 def dummy_obs_h5(tmp_path):
     df = pd.DataFrame({

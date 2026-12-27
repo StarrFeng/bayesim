@@ -76,7 +76,7 @@ def test_multiply_and_assertions(simple_pl):
     assert pytest.approx(probs.sum(), rel=1e-9) == 1.0
 
     # mismatched-size multiplication raises
-    with pytest.raises(AssertionError):
+    with pytest.raises(ValueError):
         pmf1.multiply(Pmf())
     
 def test_param_names_and_most_probable(simple_pl):
