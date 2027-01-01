@@ -221,7 +221,7 @@ class Model(object):
             # these next bits used to be under an else...
             if 'uncertainty' not in cols:
                 self.obs_data['uncertainty'] = argv['fixed_unc']*np.ones(len(self.obs_data))
-                cols.extend('uncertainty')
+                cols.append('uncertainty')
                 #print(self.obs_data.head())
                 self.params.set_tolerance(self.output_var, 0.01*argv['fixed_unc'])
             else: # set tolerance to 1% of minimum uncertainty
@@ -232,7 +232,7 @@ class Model(object):
             elif set(self.ec_names()+['uncertainty']) <= set(cols):
                 print('Ignoring extra columns in data file: %s\n'%(str(list(set(cols)-set(self.ec_names())))))
             elif set(cols) <= set(self.ec_names()+['uncertainty']):
-                print('These experimental conditions were missing from your data file: %s\nProceeding assuming that %s is the full set of experimental conditions...\n'%(str(list(set(ec)-set(cols))), str(cols)))
+                print('These experimental conditions were missing from your data file: %s\nProceeding assuming that %s is the full set of experimental conditions...\n'%str(list(set(self.ec_names()) - set(cols))))
                 for c in [c for c in cols if not c=='uncertainty']:
                     self.params.add_ec(name=c)
             # ...else ended here
