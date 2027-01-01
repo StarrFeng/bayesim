@@ -755,10 +755,9 @@ class Model(object):
                     obs_indices.append(num_pts_used)
                     ec = obs[self.ec_names()]
                     if len(self.ec_names())>1:
-                        ecpt = tuple([ec[n] for n in self.ec_names()])
+                        ecpt = tuple(ec[n] for n in self.ec_names())
                     else:
-                        ecpt = float(ec)
-                    #print(ecpt)
+                        ecpt = float(ec.iloc[0])
                     #print(self.model_data_ecgrps.groups.keys())
                     model_here = deepcopy(self.model_data.loc[self.model_data_ecgrps.groups[ecpt]])
                     #print(len(model_here))
@@ -775,7 +774,7 @@ class Model(object):
 
                     # save intermediate PMF if necessary – the key is never used so it doesn't matter what it is
                     if save_step >0 and (num_pts_used-prev_used_pts) % save_step == 0:
-                        self.probs.points.to_hdf(pmf_folder+'sub%d_run%d_PMF_%d.h5'%(self.probs.num_sub,num_runs,num_pts_used-prev_used_pts), "dummykey")
+                        self.probs.points.to_hdf(pmf_folder+'sub%d_run%d_PMF_%d.h5'%(self.probs.num_sub,num_runs,num_pts_used-prev_used_pts), key="dummykey")
 
                     # check if threshold probability concentration has been reached
                     if np.sum(self.probs.most_probable(int(th_pv*len(self.probs.points)))['log_prob'])>th_pm:
@@ -785,9 +784,9 @@ class Model(object):
                 if done:
                     probs_lists.append(np.array(self.probs.points['log_prob']))
                     if save_step >= 0:
-                        self.probs.points.to_hdf(pmf_folder+'sub%d_run%d_PMF_final.h5'%(self.probs.num_sub,num_runs), "dummykey")
+                        self.probs.points.to_hdf(pmf_folder+'sub%d_run%d_PMF_final.h5'%(self.probs.num_sub,num_runs), key="dummykey")
                     at_threshold=True
-                    self.obs_data.iloc[obs_indices].to_hdf(obs_list_folder+'sub%d_run%d_obs_list.h5'%(self.probs.num_sub,num_runs), "dummykey")
+                    self.obs_data.iloc[obs_indices].to_hdf(obs_list_folder+'sub%d_run%d_obs_list.h5'%(self.probs.num_sub,num_runs), key="dummykey")
 
     
         probs = np.mean(probs_lists,axis=0)
@@ -800,7 +799,7 @@ class Model(object):
         print('\n%d points were skipped.\n' %skip_total)
 
         if save_step >=0:
-            self.probs.points.to_hdf(pmf_folder+'sub%d_PMF_final.h5'%(self.probs.num_sub), "dummykey")
+            self.probs.points.to_hdf(pmf_folder+'sub%d_PMF_final.h5'%(self.probs.num_sub), key="dummykey")
         self.is_run = True
 
     def subdivide(self, **argv):
@@ -854,7 +853,7 @@ class Model(object):
             for ecpt in self.ec_pts.iterrows():
                 pts.append(list(ppt[1])+list(ecpt[1]))
         sim_pts = pd.DataFrame(data=pts,columns=columns)
-        sim_pts.to_hdf(fpath, "dummykey")
+        sim_pts.to_hdf(fpath, key="dummykey")
 
     def calc_model_unc(self, **argv):
         """
@@ -955,7 +954,7 @@ class Model(object):
 
         # save the file
         # TODO: this is broken right now, need to do correctly with h5py
-        state.to_hdf(filename, "dummykey")
+        state.to_hdf(filename, key="dummykey")
 
     def visualize_grid(self,**argv):
         """
