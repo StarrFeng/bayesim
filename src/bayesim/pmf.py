@@ -348,7 +348,7 @@ class Pmf(object):
         Args:
             other_pmf (:class:`.Pmf`): PMF to multiply by
         """
-        
+
         if not isinstance(other_pmf, Pmf):
             raise TypeError("Expected a Pmf object.")
 
@@ -429,76 +429,130 @@ class Pmf(object):
             unc: uncertainty in measured value (stdev of a Gaussian)
             model_func: should accept one dict of params and one of conditions and output measurement (might deprecate)
             verbose (`bool`): be verbose or not
+        
+        Returns:
+            lkl: Pmf containing normalized log-likelihoods.
+            delta_count: Number of model uncertainties exceeding
+                the measurement uncertainty.
+            nan_count: Number of missing model predictions.
+            skip_count: Whether this observation was skipped.
         """
 
-        # read in and process inputs
+        # Read inputs
         meas = argv['meas']
         model_data = argv['model_at_ec']
-        model_data.sort_values(self.param_names())
-        model_data.reset_index(drop=True)
         output_col = argv['output_col']
-        meas_val = meas[output_col]
-        meas_err = meas['uncertainty']
         verbose = argv.get('verbose', False)
 
-        # set up likelihood DF
+        meas_val = float(meas[output_col])
+        meas_err = float(meas['uncertainty'])
+
+        param_names = list(self.param_names())
+        n = len(self.points)
+
+        # Validate measurement
+        if n == 0:
+            raise ValueError('Cannot compute likelihood on an empty grid.')
+
+        if not np.isfinite(meas_val):
+            raise ValueError('Measurement must be finite.')
+
+        if not np.isfinite(meas_err) or meas_err < 0:
+            raise ValueError('Invalid measurement uncertainty.')
+
+        # Set up likelihood PMF
         lkl = deepcopy(self)
-        log_probs = np.full([len(lkl.points), 1], -np.inf)
 
-        delta_count = 0
-        nan_count = 0
-        skip_count = 0
-        
-        # check that lengths match
-        if len(lkl.points)==len(model_data):
-            # here's the actual loop that computes the likelihoods
-            for i in range(len(lkl.points)):
-                #print(ec, point[1])
-                #model_val = model_func(ec, dict(point[1]))
-                model_pt = model_data.iloc[i]
-                model_val = float(model_pt[output_col])
-                if not np.isnan(model_val):
-                    model_err = float(model_pt['uncertainty'])
-                    if np.isnan(model_err):
-                        err = 2*meas_err #janky but whatev
-                    else:
-                        err = model_err + meas_err
-
-                    # tally how many times deltas were bigger
-                    if model_err > meas_err:
-                        delta_count = delta_count + 1
-
-                    log_prob = norm.logpdf(meas_val, loc=model_val, scale=abs(err))
-                    log_probs[i] = log_prob
-                else:
-                    log_probs[i] = -np.log(len(lkl.points))
-                    nan_count = nan_count + 1
-            
-            lkl.points['log_prob'] = log_probs.flatten()
-
-            max_log = np.max(log_probs)
-            if np.isfinite(max_log):
-                exp_shifted = np.exp(log_probs - max_log)
-                exp_shifted = np.array(exp_shifted).flatten()
-                with np.errstate(divide='ignore'):
-                    lkl.points['log_prob'] = np.log(exp_shifted)
-            else:
-                if verbose:
-                    print('Likelihood has no valid log-probs!')
-                skip_count += 1
-
-            if any(np.isnan(lkl.points['log_prob'])):
-                print(lkl.points[lkl.points.isnull().any(axis=1)])
-                raise ValueError('Uh-oh, some probability is NaN!')
-
-        else:
+        def skip_observation(reason, nan_count=0):
+            """Return a uniform likelihood, preserving the prior."""
             if verbose:
-                print('Missing model data for ')
-                print(meas)
-                print('Skipping likelihood calculation here.\n')
+                print(f'Skipping observation: {reason}')
 
+            lkl.points['log_prob'] = -np.log(n)
+            return lkl, 0, nan_count, 1
+
+        # Check model data completeness
+        if len(model_data) != n:
+            return skip_observation('Missing or extra model data.')
+
+        # Validate parameter coordinates
+        if (self.points[param_names].isna().any().any()
+                or model_data[param_names].isna().any().any()):
+            raise ValueError('Missing parameter coordinates.')
+
+        # Align model predictions with the PMF parameter grid
+        model_data = self.points[param_names].merge(
+            model_data[param_names + [output_col, 'uncertainty']],
+            on=param_names,
+            how='left',
+            sort=False,
+            validate='one_to_one',
+            indicator=True
+        )
+
+        if (model_data['_merge'] != 'both').any():
+            raise ValueError('Model and PMF parameter grids do not match.')
+
+        # Extract model values
+        model_vals = model_data[output_col].to_numpy(
+            dtype=np.float64, na_value=np.nan
+        )
+        model_errs = model_data['uncertainty'].to_numpy(
+            dtype=np.float64, na_value=np.nan
+        )
+
+        nan_count = int(np.isnan(model_vals).sum())
+
+        if nan_count > 0:
+            return skip_observation(
+                'Missing model predictions.', nan_count
+            )
+
+        # Compute log-likelihoods
+        log_probs = np.empty(n, dtype=np.float64)
+        delta_count = 0
+
+        for i in range(n):
+            model_val = float(model_vals[i])
+            model_err = float(model_errs[i])
+
+            if not np.isfinite(model_val):
+                raise ValueError(f'Invalid model prediction at row {i}.')
+
+            # Preserve Bayesim's existing uncertainty fallback
+            if np.isnan(model_err):
+                model_err = meas_err
+
+            if not np.isfinite(model_err) or model_err < 0:
+                raise ValueError(f'Invalid model uncertainty at row {i}.')
+
+            # Preserve existing uncertainty combination rule
+            err = model_err + meas_err
+
+            if not np.isfinite(err) or err <= 0:
+                raise ValueError(f'Invalid Gaussian scale at row {i}.')
+
+            if model_err > meas_err:
+                delta_count += 1
+
+            log_probs[i] = norm.logpdf(
+                meas_val,
+                loc=model_val,
+                scale=err
+            )
+
+        # Validate log-likelihoods
+        if np.isnan(log_probs).any() or np.isposinf(log_probs).any():
+            raise ValueError('Log-likelihood contains NaN or +inf.')
+
+        if np.isneginf(log_probs).all():
+            raise ValueError('All likelihoods are zero.')
+
+        # Normalize directly in log space
+        lkl.points['log_prob'] = log_probs
         lkl.normalize()
-        return lkl, delta_count, nan_count, skip_count
+
+        return lkl, delta_count, nan_count, 0
 
     def most_probable(self, n):
         """Return the n largest probabilities in a new DataFrame.
