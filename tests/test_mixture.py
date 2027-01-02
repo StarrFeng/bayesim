@@ -41,20 +41,38 @@ class TestMixture(unittest.TestCase):
         model.model_data_ecgrps = model.model_data.groupby("omega")
         model.needs_new_model_data = False
 
-        with patch.object(Pmf, "likelihood", side_effect=FirstObservation), \
-                warnings.catch_warnings(), np.errstate(divide="raise", invalid="raise"):
+        with patch.object(
+            Pmf,
+            "likelihood",
+            autospec=True,
+            side_effect=FirstObservation,
+        ) as mocked, warnings.catch_warnings(), \
+                np.errstate(divide="raise", invalid="raise"):
+
             warnings.simplefilter("error", RuntimeWarning)
+
             with self.assertRaises(FirstObservation):
                 model.run(min_num_pts=1, save_step=-1, **options)
 
-        # Initialization must preserve grid coordinates, order and source PMF.
+        # Retrieve the PMF that received the likelihood call.
+        active_pmf = mocked.call_args[0][0]
+
+        # Initialization must preserve the original PMF.
         pd.testing.assert_frame_equal(prior.points, before)
+
+        # Verify grid coordinates and row ordering.
         pd.testing.assert_frame_equal(
-            model.probs.points.drop(columns="log_prob"), before.drop(columns="log_prob")
+            active_pmf.points.drop(columns="log_prob"),
+            before.drop(columns="log_prob"),
         )
-        got = model.probs.points["log_prob"].to_numpy()
+
+        got = active_pmf.points["log_prob"].to_numpy()
+
         self.assertTrue(np.issubdtype(got.dtype, np.floating))
-        self.assertAlmostEqual(np.exp(got).sum(), 1., delta=1e-13)
+        self.assertAlmostEqual(
+            np.exp(got).sum(), 1., delta=1e-13
+        )
+
         return got
 
     def setUp(self):

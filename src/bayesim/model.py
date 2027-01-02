@@ -677,148 +677,163 @@ class Model(object):
         """
         Do Bayes!
         Will stop iterating through observations if/when >= th_pm of probability mass is concentrated in <= th_pv of boxes and decide it's time to subdivide. (completely arbitrary thresholding for now)
+        
+        Update the PMF using observations in a random order.
 
-        Args:
-            save_step (`int`): interval (number of data points) at which to save intermediate PMF's (defaults to 10, 0 to save only final, <0 to save none)
-            th_pm (`float`): threshold quantity of probability mass to be concentrated in th_pv fraction of parameter space to trigger the run to stop (defaults to 0.9)
-            th_pv (`float`): threshold fraction of parameter space volume for th_pm fraction of probability to be concentrated into to trigger the run to stop (defaults to 0.05)
-            min_num_pts (`int`): minimum number of observation points to use - if threshold is reached before this number of points has been used, it will start over and the final PMF will be the average of the number of runs needed to use sufficient points (defaults to 0.7 * the number of experimental measurements)
-            prob_relax (`float`): number from 0 to 1.0, fraction of PMF from previous step to mix into prior for this step (defaults to 0) - higher values will likely converge faster but possibly have larger errors, especially if min_num_pts is small
-            verbose (`bool`): flag for verbosity, defaults to False
+        End a run when the top fraction of grid cells carries strictly
+        more than th_pm of the posterior mass. Start another run from
+        the same relaxed prior if fewer than min_num_pts rows have been
+        examined. Average the resulting PMFs with equal weight per run.
+
+        Keyword arguments
+        -----------------
+        th_pm : float, default 0.9
+            Mass threshold in [0, 1]. A value of 1 disables early stopping.
+        th_pv : float, default 0.05
+            Fraction of cells by count, rounded down with a minimum of
+            one for positive fractions. Zero disables early stopping.
+        min_num_pts : int, optional
+            Minimum rows examined, including skipped rows. Defaults to
+            70% of available rows, rounded down with a minimum of one.
+        prob_relax : float, default 0
+            Weight of the previous PMF in a mixture with equal cell masses.
+        save_step : int, default 10
+            Positive saves intermediate and final results, zero saves
+            final results only, negative disables all file output.
+        verbose : bool, default False
+            Print extra progress and likelihood diagnostics.
         """
-        # read in options
-        save_step = argv.get('save_step', 10)
-        th_pm = argv.get('th_pm', 0.9)
-        th_pv = argv.get('th_pv', 0.05)
-        min_num_pts = argv.get('min_num_pts', int(0.7*len(self.obs_data)))
-        verbose = argv.get('verbose', False)
-        rel = argv.get('prob_relax', 0.0)
-        if rel < 0 or rel > 1.0:
-            print("Relaxation parameter must be between 0 and 1.0 - defaulting to 0.")
-            rel = 0
-        if verbose:
-            print('Running inference!\n')
-
-        if min_num_pts > len(self.obs_data):
-            print('Cannot use more observation points than there are in the data. Setting min_num_pts to len(self.obs_data)=%d\n'%len(self.obs_data))
-            min_num_pts = len(self.obs_data)
-
-        # do some sanity checks
         if self.needs_new_model_data:
-            raise ValueError('Oops, you need to attach model data before running!')
-            return
+            raise ValueError("Oops, you need to attach model data before running!")
+
+        n_obs = len(self.obs_data)
+        n_cells = len(self.probs.points)
+        if not n_obs or not n_cells:
+            raise ValueError("Inference requires observations and a nonempty grid.")
+
+        save_step = argv.get("save_step", 10)
+        verbose = argv.get("verbose", False)
+        rel = argv.get("prob_relax", 0.0)
+        th_pm = argv.get("th_pm", 0.9)
+        th_pv = argv.get("th_pv", 0.05)
+        min_num_pts = argv.get("min_num_pts", max(1, int(0.7 * n_obs)))
+        if not np.isfinite(min_num_pts) or min_num_pts < 1:
+            raise ValueError("min_num_pts must be at least 1.")
+        min_num_pts = min(min_num_pts, n_obs)
+
+        if not (0 <= rel <= 1):
+            print("Invalid prob_relax. Defaulting to 0.")
+            rel = 0.0
+        if not (0 <= th_pm <= 1 and 0 <= th_pv <= 1):
+            raise ValueError("Thresholds must be between 0 and 1.")
+
+        # The grid is fixed for the duration of run().
+        log_threshold = np.log(th_pm) if th_pm > 0 else -np.inf
+        n_top = max(1, int(th_pv * n_cells)) if th_pv > 0 else 0
+        check_mass = n_top > 0 and th_pm < 1
 
         if self.is_run:
-            print('Running again at the same subdivision level. Previous results may be overridden...\n')
-
-        # set up folders for intermediate files
-        if save_step>0:
-            folder = os.getcwd()
-            pmf_folder = folder+'/PMFs/'
-            obs_list_folder = folder+'/obs_lists/'
-            for fp in [pmf_folder,obs_list_folder]:
-                if not os.path.isdir(fp):
-                    os.mkdir(fp)
+            print("Running again at the same subdivision level. Previous results may be overridden...\n")
+        if save_step >= 0:
+            os.makedirs("PMFs", exist_ok=True)
+            os.makedirs("obs_lists", exist_ok=True)
 
         # rather than uniformizing, averaging the previous probs with a quasi-uniform
-        # Mix probability masses arithmetically while keeping them in log space.
+        # Mix probability masses arithmetically, handling endpoints
+        # separately so neither log(0) nor 0 * (-inf) is evaluated.
         start_probs = deepcopy(self.probs)
-
-        if rel == 0.0:
+        if rel == 0:
             start_probs.uniformize()
-
-        elif rel != 1.0:
-            old_log = self.probs.points['log_prob'].to_numpy(
-                dtype=np.float64
-            )
-
+        elif rel < 1:
+            old_log = self.probs.points["log_prob"].to_numpy(dtype=np.float64)
             start_probs.uniformize()
-
-            uniform_log = start_probs.points['log_prob'].to_numpy(
-                dtype=np.float64
-            )
-
-            start_probs.points['log_prob'] = np.logaddexp(
+            uniform_log = start_probs.points["log_prob"].to_numpy(dtype=np.float64)
+            start_probs.points["log_prob"] = np.logaddexp(
                 np.log(rel) + old_log,
                 np.log1p(-rel) + uniform_log,
             )
-
-        # At rel == 1 the copy already contains the old PMF.
         start_probs.normalize()
 
-        # randomize observation order
         self.obs_data = self.obs_data.sample(frac=1)
-        num_pts_used = 0
-        num_runs = 0
-        probs_lists = []
-        delta_count_list = []
-        nan_count_list = []
-        skip_total = 0
+        ec_names = self.ec_names()
+        groups = self.model_data_ecgrps.groups
+        num_pts_used = num_runs = skip_total = 0
+        delta_total = nan_total = 0
+        log_sum = np.full(n_cells, -np.inf)
+        prefix = f"sub{start_probs.num_sub}"
+
         while num_pts_used < min_num_pts:
-            prev_used_pts = num_pts_used
-            num_runs = num_runs + 1
-            obs_indices = []
-            self.probs = deepcopy(start_probs)
-            done=False
-            
-            while not done:
-                # check if we've gone through all the points
-                if num_pts_used == len(self.obs_data):
-                    print('Used all the observed data! Last PMF to go into average may have been further from threshold condition.\n')
-                    done = True
-                else:
-                    # get observed and modeled data
-                    obs = self.obs_data.iloc[num_pts_used]
-                    #print(obs)
-                    obs_indices.append(num_pts_used)
-                    ec = obs[self.ec_names()]
-                    if len(self.ec_names())>1:
-                        ecpt = tuple(ec[n] for n in self.ec_names())
-                    else:
-                        ecpt = float(ec.iloc[0])
-                    #print(self.model_data_ecgrps.groups.keys())
-                    model_here = deepcopy(self.model_data.loc[self.model_data_ecgrps.groups[ecpt]])
-                    #print(len(model_here))
+            run_start = num_pts_used
+            current = deepcopy(start_probs)
+            run_id = f"{prefix}_run{num_runs + 1}"
+            has_update = False
 
-                    # compute likelihood and do a Bayesian update
-                    #print(obs, model_here)
-                    #print()
-                    lkl, delta_count, nan_count, skip_count = self.probs.likelihood(meas=obs, model_at_ec=model_here, output_col=self.output_var, verbose=verbose)
-                    self.probs.multiply(lkl)
-                    num_pts_used = num_pts_used + 1
-                    delta_count_list.append(delta_count)
-                    nan_count_list.append(nan_count)
-                    skip_total = skip_total + skip_count
+            while num_pts_used < n_obs:
+                obs = self.obs_data.iloc[num_pts_used]
+                key = tuple(obs[name] for name in ec_names)
+                if len(key) == 1 and key[0] in groups:
+                    key = key[0]
+                # An absent condition follows likelihood()'s existing
+                # policy for incomplete predictions.
+                model_here = self.model_data.loc[groups.get(key, [])]
+                lkl, delta_count, nan_count, skip_count = current.likelihood(
+                    meas=obs, model_at_ec=model_here,
+                    output_col=self.output_var, verbose=verbose,
+                )
+                num_pts_used += 1
+                skip_total += skip_count
+                delta_total += delta_count
+                nan_total += nan_count
 
-                    # save intermediate PMF if necessary – the key is never used so it doesn't matter what it is
-                    if save_step >0 and (num_pts_used-prev_used_pts) % save_step == 0:
-                        self.probs.points.to_hdf(pmf_folder+'sub%d_run%d_PMF_%d.h5'%(self.probs.num_sub,num_runs,num_pts_used-prev_used_pts), key="dummykey")
+                if not skip_count:
+                    current.multiply(lkl)
+                    has_update = True
 
-                    # check if threshold probability concentration has been reached
-                    if np.sum(self.probs.most_probable(int(th_pv*len(self.probs.points)))['log_prob'])>th_pm:
-                        done = True
-                        print('done, points so far: '+str(num_pts_used))
-                        
-                if done:
-                    probs_lists.append(np.array(self.probs.points['log_prob']))
-                    if save_step >= 0:
-                        self.probs.points.to_hdf(pmf_folder+'sub%d_run%d_PMF_final.h5'%(self.probs.num_sub,num_runs), key="dummykey")
-                    at_threshold=True
-                    self.obs_data.iloc[obs_indices].to_hdf(obs_list_folder+'sub%d_run%d_obs_list.h5'%(self.probs.num_sub,num_runs), key="dummykey")
+                step = num_pts_used - run_start
+                if save_step > 0 and step % save_step == 0:
+                    current.points.to_hdf(
+                        f"PMFs/{run_id}_PMF_{step}.h5", key="dummykey"
+                    )
 
-    
-        probs = np.mean(probs_lists,axis=0)
-        self.probs.points['log_prob'] = probs
-        print('Did a total of %d runs to use a total of %d observations.\n'%(num_runs,num_pts_used))
+                # Only a successful update can end a run early.
+                if not skip_count and check_mass:
+                    top = current.most_probable(n_top)["log_prob"]
+                    log_mass = np.logaddexp.reduce(top.to_numpy(dtype=np.float64))
+                    if log_mass > log_threshold:
+                        if verbose:
+                            print(f"Threshold reached after {num_pts_used} rows.")
+                        break
 
-        print('\nAn average of %d / %d probability points had larger model uncertainty than experimental uncertainty during this run.\n'%(int(round(np.mean(delta_count_list))),len(self.probs.points)))
+            # A trailing batch of skipped rows contributes no evidence.
+            if not has_update:
+                break
 
-        print('\nAn average of %.2f / %d probability points were affected by missing/NaN simulation data.\n' %(np.mean(nan_count_list), len(self.probs.points)))
-        print('\n%d points were skipped.\n' %skip_total)
+            num_runs += 1
+            # multiply() preserves the row order of the common prior.
+            run_log = current.points["log_prob"].to_numpy(dtype=np.float64)
+            log_sum = np.logaddexp(log_sum, run_log)
+            if save_step >= 0:
+                current.points.to_hdf(f"PMFs/{run_id}_PMF_final.h5", key="dummykey")
+                self.obs_data.iloc[run_start:num_pts_used].to_hdf(
+                    f"obs_lists/{run_id}_obs_list.h5", key="dummykey"
+                )
 
-        if save_step >=0:
-            self.probs.points.to_hdf(pmf_folder+'sub%d_PMF_final.h5'%(self.probs.num_sub), key="dummykey")
+        # Compute log(mean(p_run)) for each cell. If every row was
+        # skipped, keep the relaxed starting prior unchanged.
+        if num_runs:
+            start_probs.points["log_prob"] = log_sum - np.log(num_runs)
+            start_probs.normalize()
+
+        if save_step >= 0:
+            start_probs.points.to_hdf(f"PMFs/{prefix}_PMF_final.h5", key="dummykey")
+        self.probs = start_probs
         self.is_run = True
+
+        print(f"Runs: {num_runs}. Rows examined: {num_pts_used}. Skipped: {skip_total}.")
+        print(f"Mean cells with larger model uncertainty: "
+              f"{delta_total / num_pts_used:.2f} / {n_cells}.")
+        print(f"Mean cells with missing predictions: "
+              f"{nan_total / num_pts_used:.2f} / {n_cells}.")
 
     def subdivide(self, **argv):
         """
