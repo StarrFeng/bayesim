@@ -721,11 +721,29 @@ class Model(object):
                     os.mkdir(fp)
 
         # rather than uniformizing, averaging the previous probs with a quasi-uniform
-        old_probs = deepcopy(self.probs)
-        uni_probs = deepcopy(self.probs)
-        uni_probs.uniformize()
+        # Mix probability masses arithmetically while keeping them in log space.
         start_probs = deepcopy(self.probs)
-        start_probs.points['log_prob'] = rel*old_probs.points['log_prob'] + (1-rel)*uni_probs.points['log_prob']
+
+        if rel == 0.0:
+            start_probs.uniformize()
+
+        elif rel != 1.0:
+            old_log = self.probs.points['log_prob'].to_numpy(
+                dtype=np.float64
+            )
+
+            start_probs.uniformize()
+
+            uniform_log = start_probs.points['log_prob'].to_numpy(
+                dtype=np.float64
+            )
+
+            start_probs.points['log_prob'] = np.logaddexp(
+                np.log(rel) + old_log,
+                np.log1p(-rel) + uniform_log,
+            )
+
+        # At rel == 1 the copy already contains the old PMF.
         start_probs.normalize()
 
         # randomize observation order

@@ -1,6 +1,6 @@
 """Regression tests for Pmf.likelihood on the Bayesim log_space branch.
 
-Run from the repository root with python -m pytest tests/test_likelihood_commented.py -q.
+Run from the repository root with python -m pytest tests/test_likelihood.py -q.
 These tests use synthetic data and cover Pmf.likelihood and its interaction
 with Pmf.multiply. They do not exercise Model.run or require FDTR data.
 """
